@@ -1,6 +1,6 @@
 //! Fusion SDK: write gameplay code as a native library the Fusion engine loads.
 //!
-//! A game is one `update` function plus the component types it owns:
+//! A game is a set of callbacks plus the component types it owns:
 //!
 //! ```zig
 //! const sdk = @import("fusion_sdk");
@@ -16,7 +16,10 @@
 //!     };
 //! };
 //!
-//! const module = sdk.game(&.{Movement}, update);
+//! const module = sdk.game(.{
+//!     .components = &.{Movement},
+//!     .update = update,
+//! });
 //! comptime {
 //!     sdk.exportGame(&module);
 //! }
@@ -55,8 +58,12 @@ pub const abi = @import("abi.zig");
 
 /// Keyboard key codes.
 pub const Key = @import("key.zig").Key;
+/// Mouse button codes.
+pub const MouseButton = @import("mouse.zig").MouseButton;
 /// Per-tick input passed to `update`.
 pub const Frame = abi.Frame;
+/// A host entity handle, valid for the current play session only.
+pub const Entity = abi.Entity;
 pub const Vec3 = math.Vec3;
 pub const Quat = math.Quat;
 
@@ -102,6 +109,78 @@ pub const World = struct {
         }
         return q;
     }
+
+    /// Creates an entity carrying `values`, a tuple of component values such
+    /// as `.{ TransformComponent{}, Bullet{ .speed = 4 } }`.
+    ///
+    /// The handle is valid immediately, but the entity only gains its
+    /// components, and so only shows up in queries and `get`, after the
+    /// current callback returns.
+    pub fn spawn(self: World, values: anytype) !Entity {
+        var entity: Entity = .none;
+        try check(self.host.spawn(self.host.context, &entity));
+
+        inline for (@typeInfo(@TypeOf(values)).@"struct".field_names) |name| {
+            try self.add(entity, @field(values, name));
+        }
+        return entity;
+    }
+
+    /// Removes `entity` after the current callback returns. Safe to call
+    /// while iterating a query, and a no-op if the entity is already gone.
+    pub fn despawn(self: World, entity: Entity) !void {
+        try check(self.host.despawn(self.host.context, entity));
+    }
+
+    /// Adds `value` to `entity`, or overwrites the component if it already
+    /// has one, after the current callback returns.
+    pub fn add(self: World, entity: Entity, value: anytype) !void {
+        const T = @TypeOf(value);
+        var bytes: [wire.size(T)]u8 = undefined;
+        wire.encode(T, value, &bytes);
+        try check(self.host.add(self.host.context, entity, try self.resolve(T), abi.Bytes.from(&bytes)));
+    }
+
+    /// Removes component `T` from `entity` after the current callback returns.
+    pub fn remove(self: World, entity: Entity, comptime T: type) !void {
+        try check(self.host.remove(self.host.context, entity, try self.resolve(T)));
+    }
+
+    /// Returns a copy of `entity`'s `T`, or `null` if the entity is gone or
+    /// has no `T`.
+    pub fn get(self: World, entity: Entity, comptime T: type) !?T {
+        var bytes: [wire.size(T)]u8 = undefined;
+        const status = self.host.get(self.host.context, entity, try self.resolve(T), &bytes, bytes.len);
+        if (status == .not_found) {
+            return null;
+        }
+
+        try check(status);
+        return try wire.decode(T, &bytes);
+    }
+
+    /// Overwrites `entity`'s existing component immediately. Fails with
+    /// `error.ComponentNotFound` if the entity is gone or lacks the
+    /// component; use `add` to attach a new one.
+    pub fn set(self: World, entity: Entity, value: anytype) !void {
+        const T = @TypeOf(value);
+        var bytes: [wire.size(T)]u8 = undefined;
+        wire.encode(T, value, &bytes);
+        const status = self.host.set(self.host.context, entity, try self.resolve(T), abi.Bytes.from(&bytes));
+        if (status == .not_found) {
+            return error.ComponentNotFound;
+        }
+        try check(status);
+    }
+
+    /// Writes a formatted line to the host log, which the editor shows in
+    /// its Console. Messages longer than `abi.max_log_message` are truncated.
+    pub fn log(self: World, level: abi.LogLevel, comptime format: []const u8, args: anytype) void {
+        var buffer: [abi.max_log_message]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buffer);
+        writer.print(format, args) catch {};
+        self.host.log(self.host.context, level, abi.Bytes.from(writer.buffered()));
+    }
 };
 
 /// Components a query reads and writes. Entities must have all of them.
@@ -126,7 +205,7 @@ pub fn Query(comptime spec: QuerySpec) type {
         /// Advances to the next matching entity, or returns `null` when done.
         /// The previous `Row` becomes invalid.
         pub fn each(self: *@This()) !?Row {
-            var entity: u64 = undefined;
+            var entity: Entity = .none;
             const result = self.world.host.next(self.world.host.context, &self.cursor, &entity);
             if (result == .not_found) {
                 return null;
@@ -147,7 +226,7 @@ pub fn Query(comptime spec: QuerySpec) type {
         pub const Row = struct {
             query: *Query(spec),
             /// Host entity handle.
-            entity: u64,
+            entity: Entity,
 
             /// Returns a copy of component `T`. Changes need `write` to take effect.
             pub fn read(self: Row, comptime T: type) !T {
@@ -169,6 +248,12 @@ pub fn Query(comptime spec: QuerySpec) type {
                 const host = self.query.world.host;
                 try check(host.write(host.context, &self.query.cursor, comptime index(T), abi.Bytes.from(&bytes)));
             }
+
+            /// Removes this entity after the current callback returns. The
+            /// query keeps iterating normally.
+            pub fn despawn(self: Row) !void {
+                try self.query.world.despawn(self.entity);
+            }
         };
     };
 }
@@ -179,22 +264,54 @@ fn check(status: abi.Status) !void {
     }
 }
 
-/// Builds the game table from the components the game owns and its
-/// fixed-step `update`. Errors from `update` are logged and reported to the host.
-pub fn game(comptime component_types: []const type, comptime update: fn (World, *const Frame) anyerror!void) abi.Game {
+/// What a game is made of. Every field is optional.
+pub const GameSpec = struct {
+    /// Component types the game owns. Built-in components need no entry.
+    components: []const type = &.{},
+    /// Runs once when a play session begins, after the scene has spawned.
+    /// The library stays loaded between sessions, so reset any globals here.
+    start: ?fn (World) anyerror!void = null,
+    /// Runs every fixed simulation step.
+    update: ?fn (World, *const Frame) anyerror!void = null,
+    /// Runs once when a play session ends, before its world is destroyed.
+    stop: ?fn (World) anyerror!void = null,
+};
+
+/// Builds the game table from `spec`. An error returned by a callback is
+/// logged to the host and reported as a failure, which ends the play session.
+pub fn game(comptime spec: GameSpec) abi.Game {
     const Impl = struct {
         fn register(host: *const abi.Host) callconv(.c) abi.Status {
             const world: World = .{ .host = host };
-            inline for (component_types) |T| world.register(T) catch |err| {
-                std.debug.print("game registration: {s}\n", .{@errorName(err)});
+            inline for (spec.components) |T| world.register(T) catch |err| {
+                world.log(.err, "registering {s}: {s}", .{ @typeName(T), @errorName(err) });
+                return .failed;
+            };
+            return .ok;
+        }
+
+        fn start(host: *const abi.Host) callconv(.c) abi.Status {
+            const world: World = .{ .host = host };
+            if (spec.start) |callback| callback(world) catch |err| {
+                world.log(.err, "game start: {s}", .{@errorName(err)});
                 return .failed;
             };
             return .ok;
         }
 
         fn tick(host: *const abi.Host, frame: *const Frame) callconv(.c) abi.Status {
-            update(.{ .host = host }, frame) catch |err| {
-                std.debug.print("game update: {s}\n", .{@errorName(err)});
+            const world: World = .{ .host = host };
+            if (spec.update) |callback| callback(world, frame) catch |err| {
+                world.log(.err, "game update: {s}", .{@errorName(err)});
+                return .failed;
+            };
+            return .ok;
+        }
+
+        fn stop(host: *const abi.Host) callconv(.c) abi.Status {
+            const world: World = .{ .host = host };
+            if (spec.stop) |callback| callback(world) catch |err| {
+                world.log(.err, "game stop: {s}", .{@errorName(err)});
                 return .failed;
             };
             return .ok;
@@ -202,7 +319,9 @@ pub fn game(comptime component_types: []const type, comptime update: fn (World, 
     };
     return .{
         .register_components = Impl.register,
+        .start = Impl.start,
         .fixed_update = Impl.tick,
+        .stop = Impl.stop,
     };
 }
 
@@ -218,7 +337,7 @@ pub fn exportGame(comptime module: *const abi.Game) void {
 
 test {
     refAllDeclsRecursive(@This());
-    inline for (.{ descriptor, components, schema, wire, math, abi, @import("key.zig") }) |file| {
+    inline for (.{ descriptor, components, schema, wire, math, abi, @import("key.zig"), @import("mouse.zig") }) |file| {
         refAllDeclsRecursive(file);
     }
     _ = @import("root_test.zig");

@@ -52,6 +52,7 @@ const MockHost = struct {
     log_level: ?abi.LogLevel = null,
     log_text: [64]u8 = undefined,
     log_len: usize = 0,
+    cursor_request: ?bool = null,
 
     fn table(self: *MockHost) abi.Host {
         return .{
@@ -68,7 +69,13 @@ const MockHost = struct {
             .get = get,
             .set = set,
             .log = log,
+            .set_cursor_locked = setCursorLocked,
         };
+    }
+
+    fn setCursorLocked(context: *anyopaque, locked: bool) callconv(.c) abi.Status {
+        selfFrom(context).cursor_request = locked;
+        return .ok;
     }
 
     fn selfFrom(context: *anyopaque) *MockHost {
@@ -342,6 +349,17 @@ test "log formats into the host and truncates long messages" {
     try std.testing.expectEqual(mock.log_text.len, mock.log_len);
 }
 
+test "setCursorLocked forwards lock and release requests to the host" {
+    var mock = MockHost{};
+    const host = mock.table();
+    const world = sdk.World{ .host = &host };
+
+    try world.setCursorLocked(true);
+    try std.testing.expectEqual(@as(?bool, true), mock.cursor_request);
+    try world.setCursorLocked(false);
+    try std.testing.expectEqual(@as(?bool, false), mock.cursor_request);
+}
+
 test "game table forwards registration, lifecycle and update results" {
     try std.testing.expectEqual(&module, fusion_get_game());
     try std.testing.expectEqual(abi.version, module.version);
@@ -374,4 +392,90 @@ test "an empty game spec still produces a complete table" {
     try std.testing.expectEqual(abi.Status.ok, empty.fixed_update(&host, &.{}));
     try std.testing.expectEqual(abi.Status.ok, empty.stop(&host));
     try std.testing.expectEqual(@as(usize, 0), mock.register_calls);
+}
+
+/// Wide enough, with long and similar names, to exceed Zig's default
+/// 1000-branch comptime quota during schema derivation.
+const WideSettings = struct {
+    movement_speed_forward: f32 = 1,
+    movement_speed_backward: f32 = 2,
+    movement_speed_sideways: f32 = 3,
+    movement_acceleration_ground: f32 = 4,
+    movement_acceleration_air: f32 = 5,
+    movement_jump_velocity: f32 = 6,
+    movement_gravity_scale: f32 = 7,
+    movement_step_height: f32 = 8,
+    camera_eye_height: f32 = 9,
+    camera_look_sensitivity: f32 = 10,
+    camera_turn_speed: f32 = 11,
+    camera_head_bob_amount: f32 = 12,
+    camera_head_bob_speed: f32 = 13,
+    camera_field_of_view_boost: f32 = 14,
+    weapon_fire_rate: f32 = 15,
+    weapon_projectile_speed: f32 = 16,
+    weapon_projectile_lifetime: f32 = 17,
+    weapon_projectile_gravity: f32 = 18,
+    weapon_projectile_radius: f32 = 19,
+    weapon_damage: f32 = 20,
+    weapon_recoil: f32 = 21,
+    weapon_muzzle_offset: sdk.Vec3 = sdk.Vec3.new(0, 0, -1),
+    weapon_automatic: bool = true,
+    weapon_magazine_size: u32 = 30,
+
+    pub const schema_meta = sdk.scene_schema.SchemaMeta{
+        .id = "44444444-4444-4444-8444-444444444444",
+        .name = "test.wide_settings",
+        .version = 1,
+        .fields = &.{
+            .{ .name = "movement_speed_forward", .number = 1 },
+            .{ .name = "movement_speed_backward", .number = 2 },
+            .{ .name = "movement_speed_sideways", .number = 3 },
+            .{ .name = "movement_acceleration_ground", .number = 4 },
+            .{ .name = "movement_acceleration_air", .number = 5 },
+            .{ .name = "movement_jump_velocity", .number = 6 },
+            .{ .name = "movement_gravity_scale", .number = 7 },
+            .{ .name = "movement_step_height", .number = 8 },
+            .{ .name = "camera_eye_height", .number = 9 },
+            .{ .name = "camera_look_sensitivity", .number = 10 },
+            .{ .name = "camera_turn_speed", .number = 11 },
+            .{ .name = "camera_head_bob_amount", .number = 12 },
+            .{ .name = "camera_head_bob_speed", .number = 13 },
+            .{ .name = "camera_field_of_view_boost", .number = 14 },
+            .{ .name = "weapon_fire_rate", .number = 15 },
+            .{ .name = "weapon_projectile_speed", .number = 16 },
+            .{ .name = "weapon_projectile_lifetime", .number = 17 },
+            .{ .name = "weapon_projectile_gravity", .number = 18 },
+            .{ .name = "weapon_projectile_radius", .number = 19 },
+            .{ .name = "weapon_damage", .number = 20 },
+            .{ .name = "weapon_recoil", .number = 21 },
+            .{ .name = "weapon_muzzle_offset", .number = 22 },
+            .{ .name = "weapon_automatic", .number = 23 },
+            .{ .name = "weapon_magazine_size", .number = 24 },
+        },
+    };
+};
+
+test "a component with many fields registers, resolves, and round-trips" {
+    var mock = MockHost{};
+    const host = mock.table();
+    const world = sdk.World{ .host = &host };
+
+    try world.register(WideSettings);
+    try std.testing.expect(mock.registered_name or mock.register_calls == 1);
+
+    var query = try world.query(.{ .read = &.{WideSettings} });
+    _ = &query;
+    try std.testing.expectEqual(@as(usize, 1), mock.resolve_calls);
+
+    const described = comptime sdk.descriptor.describe(WideSettings);
+    try std.testing.expectEqual(@as(usize, 24), described.schema.fields.len);
+    try std.testing.expectEqualStrings("weapon_magazine_size", described.schema.fields[23].name);
+    try std.testing.expectEqual(@as(u32, 30), described.schema.fields[23].default_value.u32);
+
+    const original: WideSettings = .{ .weapon_damage = 99, .weapon_automatic = false };
+    var bytes: [wire.size(WideSettings)]u8 = undefined;
+    wire.encode(WideSettings, original, &bytes);
+    const decoded = try wire.decode(WideSettings, &bytes);
+    try std.testing.expectEqual(@as(f32, 99), decoded.weapon_damage);
+    try std.testing.expect(!decoded.weapon_automatic);
 }

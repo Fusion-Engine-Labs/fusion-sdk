@@ -8,7 +8,7 @@ const Key = @import("key.zig").Key;
 const MouseButton = @import("mouse.zig").MouseButton;
 
 /// Bumped on any breaking ABI change. The host rejects mismatched games.
-pub const version: u32 = 4;
+pub const version: u32 = 5;
 /// Largest encoded component, in bytes.
 pub const max_component_size = 4096;
 /// Largest registration descriptor, in bytes.
@@ -87,6 +87,10 @@ pub const Frame = extern struct {
     mouse_delta: [2]f32 = .{ 0, 0 },
     /// Scroll wheel movement since the previous fixed update.
     mouse_scroll: [2]f32 = .{ 0, 0 },
+    /// True while the cursor is hidden and locked to the window, so
+    /// `mouse_delta` is unbounded movement suitable for mouse look. See
+    /// `Host.set_cursor_locked`.
+    cursor_locked: bool = false,
     /// Nonzero while held, indexed by `Key` value. Prefer `isKeyDown`.
     keys: [key_count]u8 = @splat(0),
     /// Nonzero on the update a key went down. Prefer `wasKeyPressed`.
@@ -154,6 +158,10 @@ pub const Host = extern struct {
     set: *const fn (*anyopaque, Entity, u32, Bytes) callconv(.c) Status,
     /// Writes a line to the host log (the editor console).
     log: *const fn (*anyopaque, LogLevel, Bytes) callconv(.c) void,
+    /// Asks the host to lock (hide and capture) or release the cursor. The
+    /// host applies it after the callback returns and may refuse or undo it at
+    /// any time; `Frame.cursor_locked` reports the state actually in effect.
+    set_cursor_locked: *const fn (*anyopaque, bool) callconv(.c) Status,
 };
 
 /// Functions the game provides to the host. Build one with `game`.
@@ -203,6 +211,7 @@ test "ABI bytes cursor and input preserve their contract" {
     try std.testing.expect(frame.wasMousePressed(.Right));
     try std.testing.expect(!frame.wasMouseReleased(.Right));
     try std.testing.expect(!frame.isMouseDown(.Left));
+    try std.testing.expect(!frame.cursor_locked);
 
     try std.testing.expectEqual(Key.Space, Key.fromGLFW(32));
     try std.testing.expectEqual(Key.Unknown, Key.fromGLFW(-1));

@@ -173,6 +173,18 @@ pub const World = struct {
         try check(status);
     }
 
+    /// Asks the host to lock the cursor for mouse look, or to release it. A
+    /// locked cursor is hidden and confined to the window, and
+    /// `Frame.mouse_delta` keeps reporting movement however far it goes.
+    ///
+    /// Takes effect after the current callback returns. The host may refuse
+    /// or release the lock at any time (the editor releases it on Escape,
+    /// Pause, Stop, and focus loss), so read `Frame.cursor_locked` rather
+    /// than assuming a request was granted.
+    pub fn setCursorLocked(self: World, locked: bool) !void {
+        try check(self.host.set_cursor_locked(self.host.context, locked));
+    }
+
     /// Writes a formatted line to the host log, which the editor shows in
     /// its Console. Messages longer than `abi.max_log_message` are truncated.
     pub fn log(self: World, level: abi.LogLevel, comptime format: []const u8, args: anytype) void {

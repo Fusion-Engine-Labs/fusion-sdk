@@ -56,6 +56,14 @@ pub fn structFieldDefault(comptime sf: StructField) ?sf.type {
     return sf.attrs.defaultValue(sf.type);
 }
 
+/// Comptime branch budget for deriving a schema with `field_count` fields.
+/// Matching fields to `schema_meta` entries by name is quadratic in the field
+/// count, and each comparison walks the names, so Zig's default 1000-branch
+/// quota runs out at around ten fields.
+fn evalQuota(field_count: usize) u32 {
+    return @intCast(10_000 + 1_000 * field_count * field_count);
+}
+
 /// A struct field paired with its `schema_meta` entry.
 pub const PersistedField = struct {
     name: [:0]const u8,
@@ -69,6 +77,7 @@ pub const PersistedField = struct {
         const meta: zimp.scene.SchemaMeta = T.schema_meta;
         const struct_info = @typeInfo(T).@"struct";
         comptime {
+            @setEvalBranchQuota(evalQuota(struct_info.field_names.len));
             // every meta entry must name a real field
             for (meta.fields) |fm| {
                 for (struct_info.field_names) |name| {

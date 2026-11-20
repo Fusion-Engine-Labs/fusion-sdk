@@ -119,6 +119,20 @@ overwrites an existing component immediately and fails with
 (`wasKeyPressed`, `wasKeyReleased`, `wasMousePressed`, `wasMouseReleased`), and
 `mouse_position`, `mouse_delta`, and `mouse_scroll`.
 
+For mouse look, lock the cursor:
+
+```zig
+if (!frame.cursor_locked and frame.wasMousePressed(.Left)) {
+    try world.setCursorLocked(true);
+}
+```
+
+A locked cursor is hidden and confined to the window, and `mouse_delta`
+keeps reporting movement however far the mouse travels. The request applies
+after the callback returns. The host may refuse it or release the lock later
+(the editor releases it on Escape, Pause, Stop, and focus loss), so read
+`frame.cursor_locked` instead of assuming the request was granted.
+
 ### Logging
 
 ```zig

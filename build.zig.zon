@@ -9,8 +9,8 @@
             .hash = "zlm-0.1.0-LoZ6yDSxAADoUzGtE_qajExDKr0kx1bVJyX0YOTzT3A3",
         },
         .zimp = .{
-            .url = "git+https://github.com/Fusion-Engine-Labs/zimp.git#5576d10f3117a90d524a677b0ca3b5e0700db975",
-            .hash = "zimp-0.0.0-jO8AWraQNQAXo4BDGimBVEf-5pGDGvNxscjdeMhoDCCu",
+            .url = "git+https://github.com/Fusion-Engine-Labs/zimp.git#90feb529a31eaef2df0151a35a99c1fef6941185",
+            .hash = "zimp-0.0.0-jO8AWlWaNQAKjY9rqcxPXP8AzEfCUSOD-Wk59RDd2Qt3",
         },
     },
     .paths = .{
